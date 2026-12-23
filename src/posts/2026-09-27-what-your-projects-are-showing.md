@@ -91,4 +91,4 @@ So if I had to name what makes someone stand out in recruiting right now, it's k
 
 PS: if you want a free quant interview formula sheet, visualized, you can [sign up here](https://quant-engine.com/).
 
-<a href="https://quant-engine.com/" target="_blank" rel="noopener"><img src="/assets/img/quant-engine/formula-teaser.png" alt="Preview of the Quant Interview Formula Sheet: probability patterns, each with a trigger, the formula to reach for, and the classic wrong answer" loading="lazy"></a>
+<a href="https://quant-engine.com/" target="_blank" rel="noopener"><img src="/assets/img/quant-engine/formula-teaser.webp" alt="Preview of the Quant Interview Formula Sheet: probability patterns, each with a trigger, the formula to reach for, and the classic wrong answer" width="1520" height="1073" loading="lazy"></a>

@@ -33,6 +33,7 @@
   var FRAG = [
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif",
     "uniform vec2 u_res;uniform float u_time;uniform vec2 u_mouse;uniform float u_scroll;uniform float u_warp;",
+    "uniform vec2 u_col;uniform float u_heroB;uniform vec4 u_text;uniform float u_feather;",
     "float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}",
     "float noise(vec2 p){vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.-2.*f);",
     " float a=hash(i),b=hash(i+vec2(1,0)),c=hash(i+vec2(0,1)),d=hash(i+vec2(1,1));",
@@ -54,12 +55,22 @@
     " float infl=exp(-dist*dist*9.);",
     " vec2 wuv=uv+normalize(d+1e-4)*infl*.07;",
     " vec2 p=wuv*1.5+vec2(t*.35,-t*.22)+vec2(0.,u_scroll*.00035);",
-    " float q=fbm(p+t*.3);",
-    " float n=fbm(p+q*.9+vec2(1.7,9.2));",
+    " float qn=fbm(p+t*.3);",
+    " float n=fbm(p+qn*.9+vec2(1.7,9.2));",
     " vec3 c1=vec3(.36,.55,1.);vec3 c2=vec3(.62,.42,1.);vec3 c3=vec3(.27,.88,1.);",
     " vec3 col=mix(c1,c2,smoothstep(.25,.85,n));",
-    " col=mix(col,c3,smoothstep(.6,.95,q)*.6);",
-    " float a=smoothstep(.38,.92,n)*.30;",
+    " col=mix(col,c3,smoothstep(.6,.95,qn)*.6);",
+    // vis: 1 = open sky, 0 = something to read here (see starZones)
+    " vec2 fc=gl_FragCoord.xy;",
+    " float gut=max(1.-smoothstep(u_col.x-u_feather,u_col.x,fc.x),smoothstep(u_col.y,u_col.y+u_feather,fc.x));",
+    " vec2 q=max(u_text.xy-fc,fc-u_text.zw);",
+    " float away=smoothstep(0.,u_feather,length(max(q,0.)));",
+    " float vis=mix(gut,away,smoothstep(u_heroB,u_heroB+u_feather,fc.y));",
+    // the nebula only calms down behind text, over a long distance so no edge shows
+    " float f=u_feather;",
+    " float calm=max(1.-smoothstep(u_col.x-3.*f,u_col.x+5.*f,fc.x),smoothstep(u_col.y-5.*f,u_col.y+3.*f,fc.x));",
+    " calm=max(calm,smoothstep(u_heroB-4.*f,u_heroB+4.*f,fc.y));",
+    " float a=smoothstep(.38,.92,n)*.30*mix(.62,1.,calm);",
     " vec3 bg=vec3(.016,.024,.05);",
     " vec3 o=bg+col*a;",
     " o+=c3*infl*.12;",
@@ -68,7 +79,7 @@
     " st+=stars(suv,18.,u_time,1.);",
     " st+=stars(suv*1.7+3.1,26.,u_time*1.3,.6);",
     " st+=stars(uv*.6+vec2(t*.05,u_scroll*.0001),13.,u_time*.7,1.1);",
-    " o+=vec3(.7,.78,1.)*st;",
+    " o+=vec3(.7,.78,1.)*st*vis;",
     " if(u_warp>0.){",
     "  float ang=atan(uv.y,uv.x);float r=length(uv);",
     "  float streak=pow(noise(vec2(ang*40.,r*3.-u_time*8.)),8.)*u_warp*smoothstep(.05,.6,r)*3.;",
@@ -76,6 +87,28 @@
     " o+=(hash(gl_FragCoord.xy+u_time)-.5)*.012;",
     " gl_FragColor=vec4(o,1.);}"
   ].join("\n");
+
+  /* Stars only shine where there is no text: the page gutters, plus the hero
+     minus its text column. All values are CSS px from the top-left; the edges
+     fall back to Infinity-like numbers when a page has no column or hero. */
+  var FAR = 1e5, FEATHER = 60;
+  function starZones() {
+    var col = document.querySelector(".article, main.wrap, section.block .wrap");
+    var toc = document.querySelector(".article-toc");
+    var hero = document.querySelector(".hero");
+    var z = { left: FAR, right: FAR, heroBottom: -FAR, text: [FAR, FAR, FAR, FAR] };
+    if (col) {
+      var c = col.getBoundingClientRect();
+      z.left = c.left; z.right = c.right;
+      if (toc && toc.offsetWidth) z.left = Math.min(z.left, toc.getBoundingClientRect().left - 12);
+    }
+    if (hero) {
+      z.heroBottom = hero.getBoundingClientRect().bottom;
+      var t = hero.querySelector(".hero-grid > :first-child");
+      if (t && z.heroBottom > 0) { var r = t.getBoundingClientRect(); z.text = [r.left, r.top, r.right, r.bottom]; }
+    }
+    return z;
+  }
 
   function initBackgroundGL(canvas) {
     var gl = canvas.getContext("webgl", { antialias: false, alpha: false, powerPreference: "low-power" });
@@ -107,7 +140,11 @@
       time: gl.getUniformLocation(prog, "u_time"),
       mouse: gl.getUniformLocation(prog, "u_mouse"),
       scroll: gl.getUniformLocation(prog, "u_scroll"),
-      warp: gl.getUniformLocation(prog, "u_warp")
+      warp: gl.getUniformLocation(prog, "u_warp"),
+      col: gl.getUniformLocation(prog, "u_col"),
+      heroB: gl.getUniformLocation(prog, "u_heroB"),
+      text: gl.getUniformLocation(prog, "u_text"),
+      feather: gl.getUniformLocation(prog, "u_feather")
     };
 
     var scale = 0.6; // render at reduced resolution, CSS upscales — cheap on fill rate
@@ -126,15 +163,21 @@
       if (!running) return;
       var t = (now - start) / 1000;
       // smooth mouse
-      var tx = mouse.active ? mouse.x / window.innerWidth * w : -9999;
-      var ty = mouse.active ? (1 - mouse.y / window.innerHeight) * h : -9999;
+      var track = mouse.active && !reducedMotion;
+      var tx = track ? mouse.x / window.innerWidth * w : -9999;
+      var ty = track ? (1 - mouse.y / window.innerHeight) * h : -9999;
       smx = tx === -9999 ? -9999 : (smx === -9999 ? tx : lerp(smx, tx, 0.08));
       smy = ty === -9999 ? -9999 : (smy === -9999 ? ty : lerp(smy, ty, 0.08));
       WARP.level = lerp(WARP.level, WARP.target, 0.05);
       gl.uniform2f(U.res, w, h);
       gl.uniform1f(U.time, t * (1 + WARP.level * 6));
       gl.uniform2f(U.mouse, smx, smy);
-      gl.uniform1f(U.scroll, window.scrollY);
+      gl.uniform1f(U.scroll, reducedMotion ? 0 : window.scrollY);
+      var z = starZones(), k = w / window.innerWidth; // CSS px -> canvas px, y flipped
+      gl.uniform2f(U.col, z.left * k, z.right * k);
+      gl.uniform1f(U.heroB, h - z.heroBottom * k);
+      gl.uniform4f(U.text, z.text[0] * k, h - z.text[3] * k, z.text[2] * k, h - z.text[1] * k);
+      gl.uniform1f(U.feather, FEATHER * k);
       gl.uniform1f(U.warp, WARP.level);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       if (!reducedMotion) requestAnimationFrame(frame);
@@ -147,6 +190,17 @@
     });
     resize();
     requestAnimationFrame(frame);
+    if (reducedMotion) {
+      // the sky itself stays frozen; only the star-free zones follow the page
+      var queued = false;
+      var redraw = function () {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(function () { queued = false; frame(start); });
+      };
+      window.addEventListener("scroll", redraw, { passive: true });
+      window.addEventListener("resize", redraw);
+    }
     return true;
   }
 
@@ -167,11 +221,16 @@
     }
     function frame(t) {
       ctx.clearRect(0, 0, w, h);
+      var z = starZones();
       for (var i = 0; i < stars.length; i++) {
         var s = stars[i];
         s.x += s.vx; s.y += s.vy;
         if (s.x < -10) s.x = w + 10; if (s.x > w + 10) s.x = -10;
         if (s.y < -10) s.y = h + 10; if (s.y > h + 10) s.y = -10;
+        var open = s.y < z.heroBottom
+          ? !(s.x > z.text[0] && s.x < z.text[2] && s.y > z.text[1] && s.y < z.text[3])
+          : s.x < z.left || s.x > z.right;
+        if (!open) continue;
         var twinkle = 0.45 + 0.4 * Math.sin(t / 900 + s.tw);
         ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
         ctx.fillStyle = "rgba(155,175,255," + twinkle * 0.7 + ")"; ctx.fill();
@@ -724,17 +783,17 @@
         href: "https://arxiv.org/abs/2610.24264", ext: true, tip: "A unified taxonomy and evaluation suite for agentic misalignment" },
       { id: "silence", type: "paper", label: "Strategic Silence", sub: "ICML '26 Failure Modes of Agentic AI workshop",
         href: "https://openreview.net/pdf?id=ZOdCsExYgi", ext: true, tip: "What game-theoretic benchmarks miss in multi-agent LLMs" },
-      { id: "cheap", type: "paper", label: "Cheap Talk, Empty Promise", sub: "ICLR '26 AI for Mechanism Design workshop",
+      { id: "cheap", type: "paper", label: "Cheap Talk, Empty Promise", short: "Cheap Talk", sub: "ICLR '26 AI for Mechanism Design workshop",
         href: "https://arxiv.org/abs/2604.04782", ext: true, tip: "Frontier LLMs break public promises for self-interest" },
       { id: "tax", type: "paper", label: "Hallucination → Scheming", sub: "ICLR '26 Agents in the Wild workshop",
         href: "https://arxiv.org/abs/2604.04788", ext: true, tip: "A unified taxonomy and benchmark analysis for LLM deception" },
-      { id: "market", type: "paper", label: "Market-Dependent Communication", sub: "NeurIPS '25 GenAI in Finance workshop",
+      { id: "market", type: "paper", label: "Market-Dependent Communication", short: "Market Communication", sub: "NeurIPS '25 GenAI in Finance workshop",
         href: "https://doi.org/10.48550/arXiv.2511.13614", ext: true, tip: "Communication in multi-agent alpha generation" },
       { id: "thesis", type: "paper", label: "Master's Thesis", sub: "CMU-CS-26-105 · The Structure of Deception",
         href: "/projects/masters-thesis/", tip: "How LLM agents lie, break promises, and exploit trust" },
       { id: "senior", type: "paper", label: "Senior Thesis", sub: "Multi-agent conversations & LLM forecasting",
         href: "/projects/senior-thesis/", tip: "Why multi-agent conversations cannot fix LLM forecasting" },
-      { id: "mom", type: "paper", label: "LLMs in Financial Markets", sub: "Meeting of the Minds · First Place",
+      { id: "mom", type: "paper", label: "LLMs in Financial Markets", short: "Financial Markets", sub: "Meeting of the Minds · First Place",
         href: "/projects/meeting-minds/", tip: "Predictive power of LLMs on the Fed's Beige Book" },
 
       { id: "c-decep", type: "concept", label: "deception" },
@@ -846,6 +905,26 @@
     var W = 0, H = 0, dpr = 1, alpha = 1, hover = null, drag = null, pinned = null, externalHighlight = null;
 
     function visible(n) { return !hidden[n.type]; }
+    function isBig(n) { return n.type === "self" || n.type === "paper"; }
+    function labelFont(n) {
+      return isBig(n) ? "600 13px Space Grotesk, Helvetica Neue, sans-serif" : "12px JetBrains Mono, monospace";
+    }
+    function measureLabels() {
+      nodes.forEach(function (n) {
+        ctx.font = labelFont(n);
+        n.text = W <= 700 && n.short ? n.short : n.label;
+        n.lw = ctx.measureText(n.text).width; n.lh = isBig(n) ? 15 : 14;
+      });
+    }
+    function labelled(n) { return n.style.label === "always" || W > 700; }
+
+    var overlays = []; // legend and hint boxes: nodes and labels keep clear of both
+    function measureOverlays() {
+      overlays = [legend, hint].map(function (el) {
+        return { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
+      });
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { measureLabels(); measureOverlays(); });
 
     function resize() {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -853,6 +932,7 @@
       W = r.width; H = r.height;
       canvas.width = W * dpr; canvas.height = H * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      measureLabels(); measureOverlays();
       alpha = Math.max(alpha, 0.4);
     }
 
@@ -868,12 +948,14 @@
     function restLength(l) {
       var t = l.a.type + "-" + l.b.type;
       var base = Math.min(W, H);
-      if (t === "self-paper") return base * (compact ? 0.30 : 0.26);
+      if (t === "self-paper") return base * (W <= 700 ? 0.38 : compact ? 0.30 : 0.26);
       if (l.a.type === "paper" && l.b.type === "concept") return base * (compact ? 0.22 : 0.19);
       return base * (compact ? 0.24 : 0.21);
     }
 
     function step() {
+      // narrow screens have no room to drift: hold still once settled, until something is dragged or toggled
+      if (W <= 700 && alpha <= 0.06 && !drag) return;
       var i, j, n, m, dx, dy, d2, d, f;
       var k = Math.min(W, H) * (compact ? 9 : 11);
       for (i = 0; i < nodes.length; i++) {
@@ -890,11 +972,22 @@
           dx /= d; dy /= d;
           n.vx -= dx * f; n.vy -= dy * f;
           m.vx += dx * f; m.vy += dy * f;
+          // treat node + label as a box and ease overlapping boxes apart
+          if (labelled(n) && labelled(m)) {
+            var ex = m.x - n.x, ey = m.y - n.y;
+            var ox = (n.lw + m.lw) / 2 + 10 - Math.abs(ex), oy = 38 - Math.abs(ey);
+            if (ox > 0 && oy > 0) {
+              var push = isBig(n) && isBig(m) ? 0.11 : 0.05;
+              if (oy < ox) { f = (ey < 0 ? -1 : 1) * oy * push; n.vy -= f; m.vy += f; }
+              else { f = (ex < 0 ? -1 : 1) * ox * push; n.vx -= f; m.vx += f; }
+            }
+          }
         }
       }
+      var stretch = clamp(W / H * 0.7, 1, 1.7); // wide boxes: let links run longer sideways
       links.forEach(function (l) {
         if (!visible(l.a) || !visible(l.b)) return;
-        dx = l.b.x - l.a.x; dy = l.b.y - l.a.y;
+        dx = (l.b.x - l.a.x) / stretch; dy = l.b.y - l.a.y;
         d = Math.sqrt(dx * dx + dy * dy) + 0.01;
         f = (d - restLength(l)) * 0.012 * alpha;
         dx /= d; dy /= d;
@@ -915,6 +1008,9 @@
         n.vx *= 0.82; n.vy *= 0.82;
         n.x += n.vx; n.y += n.vy;
         n.x = clamp(n.x, 30, W - 30); n.y = clamp(n.y, 40, H - 44);
+        var lg = overlays[0], hn = overlays[1], r = n.style.r + 8;
+        if (lg && n.x - r < lg.x + lg.w && n.y - r < lg.y + lg.h) n.y = lg.y + lg.h + r;
+        if (hn && n.x + r > hn.x && n.y + r > hn.y) n.y = hn.y - r;
       });
       alpha = Math.max(alpha * 0.985, 0.06);
     }
@@ -927,10 +1023,79 @@
       return set;
     }
 
+    // Pick a free side of the node for each label, most important labels first.
+    // A label with no free side is left off until its node is hovered.
+    var bumpCount = 0;
+    var SIDES = ["below", "above", "right", "left", "below-right", "below-left", "above-right", "above-left"];
+    function boxAt(n, side) {
+      var r = n.style.r * (n.star ? 1.15 : 1) + 5;
+      if (side === "below") return { x: n.x - n.lw / 2, y: n.y + r, w: n.lw, h: n.lh };
+      if (side === "above") return { x: n.x - n.lw / 2, y: n.y - r - n.lh, w: n.lw, h: n.lh };
+      if (side === "right") return { x: n.x + r + 2, y: n.y - n.lh / 2, w: n.lw, h: n.lh };
+      if (side === "left") return { x: n.x - r - 2 - n.lw, y: n.y - n.lh / 2, w: n.lw, h: n.lh };
+      return { // corners
+        x: side.indexOf("right") > 0 ? n.x + r * 0.6 : n.x - r * 0.6 - n.lw,
+        y: side.indexOf("below") === 0 ? n.y + r * 0.7 : n.y - r * 0.7 - n.lh, w: n.lw, h: n.lh
+      };
+    }
+    function hits(a, b, pad) {
+      return a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
+    }
+    function placeLabels(focus) {
+      var active = hover || pinned || externalHighlight, placed = overlays.slice();
+      var rank = function (n) {
+        return n === active ? 0 : focus && focus[n.id] ? 1 : n.type === "self" ? 2 : n.type === "paper" ? 3 : 4;
+      };
+      nodes.filter(function (n) {
+        n.box = null;
+        return visible(n) && (labelled(n) || (focus && focus[n.id]));
+      }).sort(function (a, b) { return rank(a) - rank(b) || (b.bump || 0) - (a.bump || 0); }).forEach(function (n) {
+        // the current side is tried first with less padding, so labels don't flicker between sides
+        var sides = n.side ? [n.side].concat(SIDES) : SIDES;
+        // papers get a second pass that may cover the small dots: a paper should never go unnamed
+        for (var pass = 0; pass < (isBig(n) ? 2 : 1) && !n.box; pass++) {
+          for (var i = 0; i < sides.length && !n.box; i++) {
+            var b = boxAt(n, sides[i]), pad = i === 0 && n.side ? 1 : 4;
+            b.x = clamp(b.x, 6, Math.max(6, W - b.w - 6));
+            if (b.y < 4 || b.y + b.h > H - 4) continue;
+            var blocked = placed.some(function (o) { return hits(b, o, pad); }) || nodes.some(function (m) {
+              var r = m.style.r; // includes n itself: clamping at an edge can push a side label onto its own node
+              if (!visible(m) || (m !== n && !isBig(m) && (pass || !labelled(m)))) return false;
+              return hits(b, { x: m.x - r, y: m.y - r, w: 2 * r, h: 2 * r }, 1);
+            });
+            if (!blocked) { n.box = b; n.side = sides[i]; }
+          }
+        }
+        if (n.box) placed.push(n.box);
+        else { n.side = null; if (isBig(n) && (n.bumps = (n.bumps || 0) + 1) <= 6) n.bump = ++bumpCount; }
+      });
+    }
+
+    // The starting layout is random, and some tangle up. Try a few before the first
+    // paint and keep the first one where every paper can show its name.
+    function settle() {
+      var bigs = nodes.filter(isBig).length, best = null, t0 = performance.now();
+      for (var k = 0; k < 16; k++) {
+        nodes.forEach(function (n) { n.vx = n.vy = 0; n.side = null; n.bump = n.bumps = 0; });
+        seed();
+        alpha = 1;
+        for (var i = 0; i < 320; i++) step();
+        for (i = 0; i < 3; i++) placeLabels(null);
+        var named = nodes.filter(function (n) { return n.box && isBig(n); }).length;
+        var score = named * 100 + nodes.filter(function (n) { return n.box; }).length;
+        if (!best || score > best.score) best = { score: score, at: nodes.map(function (n) { return [n.x, n.y, n.side, n.bump]; }) };
+        if (named === bigs || performance.now() - t0 > 160) break;
+      }
+      nodes.forEach(function (n, j) {
+        n.x = best.at[j][0]; n.y = best.at[j][1]; n.side = best.at[j][2]; n.bump = best.at[j][3];
+        n.vx = n.vy = 0;
+      });
+      alpha = 0.06;
+    }
+
     function draw() {
       ctx.clearRect(0, 0, W, H);
       var focus = focusSet();
-      var showAllLabels = W > 700;
 
       // links
       links.forEach(function (l) {
@@ -974,23 +1139,25 @@
           ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillText("★", n.x, n.y + 0.5);
         }
-        // label
-        var wantLabel = n.style.label === "always" || showAllLabels || isFocus || (focus && focus[n.id]);
-        if (wantLabel) {
-          var big = n.type === "self" || n.type === "paper";
-          ctx.font = (big ? "600 " : "") + (big ? 12 : 10.5) + "px " + (big ? "Space Grotesk, Helvetica Neue, sans-serif" : "JetBrains Mono, monospace");
-          ctx.textAlign = "center"; ctx.textBaseline = "top";
-          var ty = n.y + r + 5;
-          var half = ctx.measureText(n.label).width / 2 + 4;
-          var lx = clamp(n.x, half, W - half);
-          ctx.lineWidth = 3; ctx.strokeStyle = "rgba(4,6,13,0.85)"; ctx.lineJoin = "round";
-          ctx.strokeText(n.label, lx, ty);
-          ctx.fillStyle = big ? "#e8ecf8" : (dim ? "#6b7490" : "#9aa3bc");
-          if (isFocus) ctx.fillStyle = n.style.color === "#ffffff" ? "#46e0ff" : n.style.color;
-          ctx.fillText(n.label, lx, ty);
-        }
         ctx.globalAlpha = 1;
       });
+
+      // labels go on last so no node or line covers them
+      placeLabels(focus);
+      ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.lineJoin = "round";
+      nodes.forEach(function (n) {
+        var target = n.box ? (focus && !focus[n.id] ? 0.25 : 1) : 0;
+        n.la = n.la === undefined ? target : lerp(n.la, target, 0.2);
+        if (!n.box || n.la < 0.02) return;
+        var isFocus = n === hover || n === pinned || n === externalHighlight;
+        ctx.globalAlpha = n.la;
+        ctx.font = labelFont(n);
+        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(4,6,13,0.85)";
+        ctx.strokeText(n.text, n.box.x, n.box.y);
+        ctx.fillStyle = isFocus ? (n.type === "self" ? "#46e0ff" : n.style.color) : isBig(n) ? "#e8ecf8" : "#a8b1c9";
+        ctx.fillText(n.text, n.box.x, n.box.y);
+      });
+      ctx.globalAlpha = 1;
     }
 
     var running = false;
@@ -1078,10 +1245,7 @@
         if (en.isIntersecting) {
           if (!started) {
             started = true;
-            resize(); seed();
-            alpha = 1;
-            for (var i = 0; i < 260; i++) step(); // settle before first paint
-            alpha = 0.25;
+            resize(); settle();
           }
           if (!running) { running = true; requestAnimationFrame(loop); }
         } else {
